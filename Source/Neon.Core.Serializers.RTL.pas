@@ -574,11 +574,17 @@ begin
   if LColl.Count > 0 then
   begin
     LArray := TJSONArray.Create;
-    for LIndex := 0 to LColl.Count - 1 do
-    begin
-      LItemColl := LColl.Items[LIndex];
-      LItem := AContext.WriteDataMember(LItemColl, True);
-      LArray.AddElement(LItem);
+    try
+      for LIndex := 0 to LColl.Count - 1 do
+      begin
+        LItemColl := LColl.Items[LIndex];
+        LItem := AContext.WriteDataMember(LItemColl, True);
+        LArray.AddElement(LItem);
+      end;
+    except
+      // The caller never receives the array (nor the items already added)
+      LArray.Free;
+      raise;
     end;
     Result := LArray;
   end

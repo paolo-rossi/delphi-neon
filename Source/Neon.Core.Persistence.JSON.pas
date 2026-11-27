@@ -714,15 +714,21 @@ begin
       Exit(nil);
 
   LArray := TJSONArray.Create;
-  for LIndex := 0 to LCount - 1 do
-  begin
-    LJSONValue := WriteDataMember(AValue.GetArrayElement(LIndex));
-    // A nil element (e.g. a nil object under IncludeIf.NotNull) must become
-    // JSON null: adding a nil TJSONValue corrupts the array (and raises on
-    // newer RTLs), and skipping it would shift every following index
-    if not Assigned(LJSONValue) then
-      LJSONValue := TJSONNull.Create;
-    LArray.AddElement(LJSONValue);
+  try
+    for LIndex := 0 to LCount - 1 do
+    begin
+      LJSONValue := WriteDataMember(AValue.GetArrayElement(LIndex));
+      // A nil element (e.g. a nil object under IncludeIf.NotNull) must become
+      // JSON null: adding a nil TJSONValue corrupts the array (and raises on
+      // newer RTLs), and skipping it would shift every following index
+      if not Assigned(LJSONValue) then
+        LJSONValue := TJSONNull.Create;
+      LArray.AddElement(LJSONValue);
+    end;
+  except
+    // The caller never receives the array (nor the elements already added)
+    LArray.Free;
+    raise;
   end;
 
   Result := LArray;
@@ -1217,13 +1223,19 @@ begin
         Exit(nil);
 
     Result := TJSONArray.Create;
-    while AList.MoveNext do
-    begin
-      LJSONValue := WriteDataMember(AList.Current);
-      // Nil elements become JSON null (same reasoning as WriteArray)
-      if not Assigned(LJSONValue) then
-        LJSONValue := TJSONNull.Create;
-      (Result as TJSONArray).AddElement(LJSONValue);
+    try
+      while AList.MoveNext do
+      begin
+        LJSONValue := WriteDataMember(AList.Current);
+        // Nil elements become JSON null (same reasoning as WriteArray)
+        if not Assigned(LJSONValue) then
+          LJSONValue := TJSONNull.Create;
+        (Result as TJSONArray).AddElement(LJSONValue);
+      end;
+    except
+      // The caller never receives the array (nor the elements already added)
+      FreeAndNil(Result);
+      raise;
     end;
   finally
     TNeonLogger.ProfileEnd('Serialize:Enumerable', LStamp);
@@ -1398,53 +1410,58 @@ var
   LValue: TValue;
 begin
   LArray := TJSONArray.Create;
+  try
+    LElementType := GetTypeData(AValue.TypeInfo)^.CompType;
+    if LElementType <> nil then
+    begin
+      LEnumTypeData := GetTypeData(LElementType^);
 
-  LElementType := GetTypeData(AValue.TypeInfo)^.CompType;
-  if LElementType <> nil then
-  begin
-    LEnumTypeData := GetTypeData(LElementType^);
+      // A set is stored as the smallest of 1/2/4/8/16/32 bytes that can hold
+      // the enum range; iterate every bit so sets with more than 32 elements
+      // (and non-zero-based enums) are not truncated
+      LSize := ((LEnumTypeData.MaxValue - LEnumTypeData.MinValue + 1) + 7) div 8;
+      if LSize <= 1 then LSize := 1
+      else if LSize <= 2 then LSize := 2
+      else if LSize <= 4 then LSize := 4
+      else if LSize <= 8 then LSize := 8
+      else if LSize <= 16 then LSize := 16
+      else LSize := 32;
 
-    // A set is stored as the smallest of 1/2/4/8/16/32 bytes that can hold
-    // the enum range; iterate every bit so sets with more than 32 elements
-    // (and non-zero-based enums) are not truncated
-    LSize := ((LEnumTypeData.MaxValue - LEnumTypeData.MinValue + 1) + 7) div 8;
-    if LSize <= 1 then LSize := 1
-    else if LSize <= 2 then LSize := 2
-    else if LSize <= 4 then LSize := 4
-    else if LSize <= 8 then LSize := 8
-    else if LSize <= 16 then LSize := 16
-    else LSize := 32;
+      FillChar(LSetData, SizeOf(LSetData), 0);
+      Move(AValue.GetReferenceToRawData^, LSetData, LSize);
 
-    FillChar(LSetData, SizeOf(LSetData), 0);
-    Move(AValue.GetReferenceToRawData^, LSetData, LSize);
-
-    for LIndex := 0 to LSize * 8 - 1 do
-      if (LSetData[LIndex div 8] and (1 shl (LIndex mod 8))) <> 0 then
-      begin
-        LOrdinal := LEnumTypeData.MinValue + LIndex;
-        // Bits beyond the enum range are not valid elements
-        if (LOrdinal >= LEnumTypeData.MinValue) and (LOrdinal <= LEnumTypeData.MaxValue) then
+      for LIndex := 0 to LSize * 8 - 1 do
+        if (LSetData[LIndex div 8] and (1 shl (LIndex mod 8))) <> 0 then
         begin
-          TValue.Make(LOrdinal, LElementType^, LValue);
+          LOrdinal := LEnumTypeData.MinValue + LIndex;
+          // Bits beyond the enum range are not valid elements
+          if (LOrdinal >= LEnumTypeData.MinValue) and (LOrdinal <= LEnumTypeData.MaxValue) then
+          begin
+            TValue.Make(LOrdinal, LElementType^, LValue);
+            LJSONValue := WriteDataMember(LValue);
+            LArray.AddElement(LJSONValue);
+          end;
+        end;
+    end
+    else
+    begin
+      // No RTTI for the element type: fall back to raw 32-bit ordinals
+      FillChar(LSetData, SizeOf(LSetData), 0);
+      LSize := SizeOf(Integer);
+      Move(AValue.GetReferenceToRawData^, LSetData, LSize);
+
+      for LIndex := 0 to LSize * 8 - 1 do
+        if (LSetData[LIndex div 8] and (1 shl (LIndex mod 8))) <> 0 then
+        begin
+          LValue := LIndex;
           LJSONValue := WriteDataMember(LValue);
           LArray.AddElement(LJSONValue);
         end;
-      end;
-  end
-  else
-  begin
-    // No RTTI for the element type: fall back to raw 32-bit ordinals
-    FillChar(LSetData, SizeOf(LSetData), 0);
-    LSize := SizeOf(Integer);
-    Move(AValue.GetReferenceToRawData^, LSetData, LSize);
-
-    for LIndex := 0 to LSize * 8 - 1 do
-      if (LSetData[LIndex div 8] and (1 shl (LIndex mod 8))) <> 0 then
-      begin
-        LValue := LIndex;
-        LJSONValue := WriteDataMember(LValue);
-        LArray.AddElement(LJSONValue);
-      end;
+    end;
+  except
+    // The caller never receives the array (nor the elements already added)
+    LArray.Free;
+    raise;
   end;
 
   if ANeonObject.NeonInclude.Value = IncludeIf.NotEmpty then
@@ -1575,6 +1592,27 @@ begin
   end;
 end;
 
+/// <summary>
+///   Frees the object held by AValue, if any. Used on a read error for the
+///   instances the deserializer created and nobody owns yet (they would leak)
+/// </summary>
+procedure FreeObjectValue(const AValue: TValue);
+begin
+  if AValue.IsObject then
+    AValue.AsObject.Free;
+end;
+
+/// <summary>
+///   Frees AValue only if it is a new instance built by ManageInstance, i.e.
+///   AData was a nil object reference. Factories must therefore return a new
+///   instance the caller owns
+/// </summary>
+procedure FreeNewInstance(const AData, AValue: TValue);
+begin
+  if AData.IsObject and (AData.AsObject = nil) then
+    FreeObjectValue(AValue);
+end;
+
 constructor TNeonDeserializerJSON.Create(const AConfig: INeonConfiguration);
 begin
   inherited Create(AConfig);
@@ -1584,6 +1622,7 @@ end;
 function TNeonDeserializerJSON.ReadArray(const AParam: TNeonDeserializerParam; const AData: TValue): TValue;
 var
   LIndex: NativeInt;
+  LFreeIndex: NativeInt;
   LArrayLength: NativeInt;
   LJSONArray: TJSONArray;
   LItemValue: TValue;
@@ -1605,7 +1644,9 @@ begin
   end
   else
   begin
-    LJSONArray := AParam.JSONValue as TJSONArray;
+    if not (AParam.JSONValue is TJSONArray) then
+      raise ENeonException.Create(SNeonErrorArrayExpected);
+    LJSONArray := TJSONArray(AParam.JSONValue);
     LArrayLength := LJSONArray.Count;
   end;
 
@@ -1669,8 +1710,22 @@ begin
     else //tkDynArray (Dynamic Array)
       LItemValue := CreateItem(AParam.NeonObject, LItemParam.JSONValue, LItemParam.RttiType);
 
-    LItemValue := ReadDataMember(LItemParam, LItemValue, True);
-    Result.SetArrayElement(LIndex, LItemValue);
+    try
+      LItemValue := ReadDataMember(LItemParam, LItemValue, True);
+      Result.SetArrayElement(LIndex, LItemValue);
+    except
+      // Class elements are always fresh instances (CreateItem) stored in a copy
+      // the member never sees, so on error nobody owns them: free the current
+      // one and the ones already stored. The previous contents (LOldItems)
+      // still belong to the member and are left alone
+      if LItemParam.RttiType.TypeKind = tkClass then
+      begin
+        FreeObjectValue(LItemValue);
+        for LFreeIndex := 0 to LIndex - 1 do
+          FreeObjectValue(Result.GetArrayElement(LFreeIndex));
+      end;
+      raise;
+    end;
   end;
 
   // Every element was read successfully: release the previous contents
@@ -1741,7 +1796,14 @@ begin
         Exit(LValue);
       end;
 
-      Result := LCustom.Deserialize(AParam.JSONValue, LValue, AParam.NeonObject, Self);
+      try
+        Result := LCustom.Deserialize(AParam.JSONValue, LValue, AParam.NeonObject, Self);
+      except
+        // An instance built by ManageInstance is not assigned to anything yet:
+        // the engine owns it until Deserialize returns
+        FreeNewInstance(AData, LValue);
+        raise;
+      end;
       Exit(Result);
     end;
   end;
@@ -1909,7 +1971,6 @@ begin
     // ...) are about the list, not its items. The item factory still comes
     // from the member, through CreateItem(AParam.NeonObject, ...)
     LParam.NeonObject := GetNeonObject(LParam.RttiType.Handle);
-    LList.Clear;
 
     // Under [NeonSingleOrArray] a value that is not an array is the only item
     LSingle := IsSingleItem(AParam);
@@ -1920,9 +1981,16 @@ begin
     end
     else
     begin
+      if not (AParam.JSONValue is TJSONArray) then
+        raise ENeonException.Create(SNeonErrorArrayExpected);
+
       LJSONArray := AParam.JSONValue as TJSONArray;
       LCount := LJSONArray.Count;
     end;
+
+    // Cleared only once the JSON shape is known to be right, so a wrong value
+    // does not wipe the list before failing
+    LList.Clear;
 
     for LIndex := 0 to LCount - 1 do
     begin
@@ -1945,9 +2013,16 @@ begin
       else
         LItemValue := LList.NewItem;
 
-      LItemValue := ReadDataMember(LParam, LItemValue, True);
+      try
+        LItemValue := ReadDataMember(LParam, LItemValue, True);
 
-      LList.Add(LItemValue);
+        LList.Add(LItemValue);
+      except
+        // The list owns the item only after Add
+        if LParam.RttiType.TypeKind = tkClass then
+          FreeObjectValue(LItemValue);
+        raise;
+      end;
     end;
   end;
   finally
@@ -2038,63 +2113,83 @@ begin
     Result := True;
     LParamKey.RttiType := LMap.GetKeyType;
     LParamValue.RttiType := LMap.GetValueType;
+
+    if not (AParam.JSONValue is TJSONObject) then
+      raise ENeonException.Create(SNeonErrorObjExpected);
+
+    // Cleared only once the JSON shape is known to be right, so a wrong value
+    // does not wipe the map before failing
     LMap.Clear;
 
     LEnum := (AParam.JSONValue as TJSONObject).GetEnumerator;
     try
       while LEnum.MoveNext do
       begin
-        // Key creation and deserialization
-        LParamKey.JSONValue := LEnum.Current.JsonString;
+        // Reset per pair: on error only this pair's objects must be freed, not
+        // the previous ones, which the map already owns
+        LKey := TValue.Empty;
+        LValue := TValue.Empty;
+        try
+          // Key creation and deserialization
+          LParamKey.JSONValue := LEnum.Current.JsonString;
 
-        // A key type with no text form cannot come back from a JSON name: fail
-        // with the same error WriteEnumerableMap raises for it, instead of
-        // adding a default-constructed key (a class without FromString) or
-        // failing later with an unrelated message
-        if not IsSupportedMapKeyType(LParamKey.RttiType, LMap) then
-          raise ENeonException.Create(SNeonErrorDictKeyInvalid);
+          // A key type with no text form cannot come back from a JSON name: fail
+          // with the same error WriteEnumerableMap raises for it, instead of
+          // adding a default-constructed key (a class without FromString) or
+          // failing later with an unrelated message
+          if not IsSupportedMapKeyType(LParamKey.RttiType, LMap) then
+            raise ENeonException.Create(SNeonErrorDictKeyInvalid);
 
-        if LParamKey.RttiType.TypeKind = tkClass then
-        begin
-          LKey := CreateItem(AParam.NeonObject, LParamKey.JSONValue, LParamKey.RttiType);
-          LMap.KeyFromString(LKey, LEnum.Current.JsonString.Value);
-        end
-        else
-        begin
-          LKey := LMap.NewKey;
-
-          // The name is a string even when the key is not: give the reader the
-          // JSON shape that matches the key type, so a numeric or boolean key
-          // is not rejected by StrictTypes for being the string JSON requires
-          LKeyJSON := MapKeyToJSON(LParamKey.RttiType, LEnum.Current.JsonString.Value);
-          try
-            if Assigned(LKeyJSON) then
-              LParamKey.JSONValue := LKeyJSON;
-            LKey := ReadDataMember(LParamKey, LKey, True);
-          finally
-            LKeyJSON.Free;
-          end;
-        end;
-
-        // Value creation and deserialization
-        LParamValue.JSONValue := LEnum.Current.JsonValue;
-
-        // A null value has nothing to read into: the pair gets the value type's
-        // default (nil for a class), not a freshly created empty instance
-        if LParamValue.JSONValue is TJSONNull then
-          LValue := TValue.Empty.Cast(LParamValue.RttiType.Handle)
-        else
-        begin
-          if LParamValue.RttiType.TypeKind = tkClass then
-            LValue := CreateItem(AParam.NeonObject, LParamValue.JSONValue, LParamValue.RttiType)
+          if LParamKey.RttiType.TypeKind = tkClass then
+          begin
+            LKey := CreateItem(AParam.NeonObject, LParamKey.JSONValue, LParamKey.RttiType);
+            LMap.KeyFromString(LKey, LEnum.Current.JsonString.Value);
+          end
           else
-            LValue := LMap.NewValue;
+          begin
+            LKey := LMap.NewKey;
 
-          LValue := ReadDataMember(LParamValue, LValue, True);
+            // The name is a string even when the key is not: give the reader the
+            // JSON shape that matches the key type, so a numeric or boolean key
+            // is not rejected by StrictTypes for being the string JSON requires
+            LKeyJSON := MapKeyToJSON(LParamKey.RttiType, LEnum.Current.JsonString.Value);
+            try
+              if Assigned(LKeyJSON) then
+                LParamKey.JSONValue := LKeyJSON;
+              LKey := ReadDataMember(LParamKey, LKey, True);
+            finally
+              LKeyJSON.Free;
+            end;
+          end;
+
+          // Value creation and deserialization
+          LParamValue.JSONValue := LEnum.Current.JsonValue;
+
+          // A null value has nothing to read into: the pair gets the value type's
+          // default (nil for a class), not a freshly created empty instance
+          if LParamValue.JSONValue is TJSONNull then
+            LValue := TValue.Empty.Cast(LParamValue.RttiType.Handle)
+          else
+          begin
+            if LParamValue.RttiType.TypeKind = tkClass then
+              LValue := CreateItem(AParam.NeonObject, LParamValue.JSONValue, LParamValue.RttiType)
+            else
+              LValue := LMap.NewValue;
+
+            LValue := ReadDataMember(LParamValue, LValue, True);
+          end;
+
+          // Add the pair to the Map
+          LMap.Add(LKey, LValue);
+        except
+          // The map owns key and value only after Add (which raises, e.g. on a
+          // duplicate key, before taking ownership)
+          if LParamKey.RttiType.TypeKind = tkClass then
+            FreeObjectValue(LKey);
+          if LParamValue.RttiType.TypeKind = tkClass then
+            FreeObjectValue(LValue);
+          raise;
         end;
-
-        // Add the pair to the Map
-        LMap.Add(LKey, LValue);
       end;
     finally
       LEnum.Free;
@@ -2437,7 +2532,11 @@ begin
     if not Assigned(LPData) then
       Exit;
 
+    if not (AParam.JSONValue is TJSONObject) then
+      raise ENeonException.Create(SNeonErrorObjExpected);
+
     LJSONObject := AParam.JSONValue as TJSONObject;
+
     if (AParam.RttiType.TypeKind = tkClass) or (AParam.RttiType.TypeKind = tkInterface) then
       ReadMembers(AParam.RttiType, LPData, LJSONObject);
   finally
@@ -2463,7 +2562,9 @@ begin
       Exit;
 
     // Objects, Records, Interfaces are all represented by JSON objects
-    LJSONObject := AParam.JSONValue as TJSONObject;
+    if not (AParam.JSONValue is TJSONObject) then
+      raise ENeonException.Create(SNeonErrorObjExpected);
+    LJSONObject := TJSONObject(AParam.JSONValue);
 
     ReadMembers(AParam.RttiType, LPData, LJSONObject);
   finally
@@ -2537,6 +2638,9 @@ begin
     try
       if IsOriginalInstance(AData) then
       begin
+        if not (AParam.JSONValue is TJSONObject) then
+          raise ENeonException.Create(SNeonErrorObjExpected);
+
         LJSONValue := (AParam.JSONValue as TJSONObject).GetValue('$value');
         if not Assigned(LJSONValue) then
           raise ENeonException.Create(SNeonErrorStreamableNoValue);
@@ -2720,27 +2824,32 @@ var
   LValue: TValue;
 begin
   LValue := ManageInstance(AParam, AData);
+  try
+    // Each of these three starts with the same structural probe the serializer
+    // does, so the cached verdict picks the one that can succeed. A nil instance
+    // (no AutoCreate, no factory) matches none of them and falls through to
+    // ReadObject, which is where it was handled before as well
+    if LValue.AsObject <> nil then
+      case GetDynamicKind(LValue.AsObject) of
+        TNeonDynamicKind.Map:
+          if ReadEnumerableMap(AParam, LValue) then
+            Exit(LValue);
 
-  // Each of these three starts with the same structural probe the serializer
-  // does, so the cached verdict picks the one that can succeed. A nil instance
-  // (no AutoCreate, no factory) matches none of them and falls through to
-  // ReadObject, which is where it was handled before as well
-  if LValue.AsObject <> nil then
-    case GetDynamicKind(LValue.AsObject) of
-      TNeonDynamicKind.Map:
-        if ReadEnumerableMap(AParam, LValue) then
-          Exit(LValue);
+        TNeonDynamicKind.List:
+          if ReadEnumerable(AParam, LValue) then
+            Exit(LValue);
 
-      TNeonDynamicKind.List:
-        if ReadEnumerable(AParam, LValue) then
-          Exit(LValue);
+        TNeonDynamicKind.Stream:
+          if ReadStreamable(AParam, LValue) then
+            Exit(LValue);
+      end;
 
-      TNeonDynamicKind.Stream:
-        if ReadStreamable(AParam, LValue) then
-          Exit(LValue);
-    end;
-
-  Result := ReadObject(AParam, LValue);
+    Result := ReadObject(AParam, LValue);
+  except
+    // An instance built by ManageInstance is not assigned to anything yet
+    FreeNewInstance(AData, LValue);
+    raise;
+  end;
 end;
 
 function TNeonDeserializerJSON.JSONToTValue(AJSON: TJSONValue; AType: TRttiType): TValue;
@@ -2765,7 +2874,13 @@ begin
   // CreateInstance raises SNeonErrorCreateInstanceF1 itself when the type has
   // no parameterless constructor (A11)
   Result := TRttiUtils.CreateInstance(AType);
-  JSONToObject(Result, AJSON, AConfig);
+  try
+    JSONToObject(Result, AJSON, AConfig);
+  except
+    // The caller never receives the instance created here
+    Result.Free;
+    raise;
+  end;
 end;
 
 class function TNeon.JSONToObject<T>(AJSON: TJSONValue): T;
@@ -3016,8 +3131,7 @@ var
 begin
   LJSON := TNeon.ParseJSON(AJSON, False, True);
   try
-    Result := TRttiUtils.CreateInstance(AType);
-    JSONToObject(Result, LJSON, AConfig);
+    Result := JSONToObject(AType, LJSON, AConfig);
   finally
     LJSON.Free;
   end;

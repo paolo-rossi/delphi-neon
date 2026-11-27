@@ -144,6 +144,7 @@
         <DCCReference Include="Source\Neon.Tests.JsonSchemaValidator.pas"/>
         <DCCReference Include="Source\Neon.Tests.JsonSchema.Methods.pas"/>
         <DCCReference Include="Source\Neon.Tests.Generator.pas"/>
+        <DCCReference Include="Source\Neon.Tests.ErrorPaths.pas"/>
         <BuildConfiguration Include="Base">
             <Key>Base</Key>
         </BuildConfiguration>

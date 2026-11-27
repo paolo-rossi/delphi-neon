@@ -410,6 +410,7 @@ Without the `NeedsInstance` override, the same code writes the JSON correctly an
 - **Return `AData`** once it has been filled in place, or a **different value** to replace it.
 - **Replacing means freeing.** The instance being replaced is the serializer's to dispose of — nothing else will do it.
 - **One instance must never be replaced**: the one the caller passed to `JSONToObject`. There is no reference to update, and the entry point discards the result, so a serializer that would otherwise return something new has to read into that one instead. `AContext.IsOriginalInstance(AData)` is how it is recognised.
+- **Raising hands the instance back.** When the target was `nil` and the engine built `AData` for it (through `AutoCreate`, `[NeonAutoCreate]` or a `[NeonFactory]`), the engine owns that instance until `Deserialize` returns. If `Deserialize` raises, the engine frees it, because nothing else references it. So a serializer must not store `AData` anywhere, or free it, and *then* raise: that frees it twice. An instance the target already had before the read is never freed this way. An object the serializer created itself is its own to free before raising.
 
 Two more things `Deserialize` should expect: `AValue` can be a `TJSONNull` — a null reaches the serializer so it can decide what "no value" means for its type — and the returned `TValue` has to fit the target's declared type, since the engine assigns it as it is.
 
@@ -435,6 +436,33 @@ type
 - On a list or array member, they apply to the member itself, not to its items
 - A class that is not a `TCustomSerializer` descendant raises an `ENeonException`
 - The overload taking a name (`[NeonSerialize('name')]`) is not supported yet
+
+#### Object factories
+
+A factory builds the instance the engine reads the JSON into, in place of the class's parameterless constructor. It is a class inheriting from `TCustomFactory`, with one method to override:
+
+```delphi
+function TPetFactory.Build(const AType: TRttiType; AValue: TJSONValue): TObject;
+var
+  LKind: Integer;
+begin
+  // AValue is the JSON about to be read: a factory can pick the class from it
+  if AValue.TryGetValue<Integer>('$Type', LKind) and (LKind = 1) then
+    Result := TCat.Create
+  else
+    Result := TPet.Create;
+end;
+```
+
+- `[NeonFactory(TPetFactory)]` on a class member (or on its type) is called when the member is `nil` and the JSON value is not `null`.
+- `[NeonItemFactory(TPetFactory)]` on a list, array or dictionary member is called once for every item (or dictionary value) that is not `null`.
+- Register the factory class with `Config.RegisterFactory(TPetFactory)`.
+
+##### Ownership rules for `Build`
+
+- **Return a new instance**, never `nil` and never a cached or shared one. The caller owns what `Build` returns.
+- **The engine owns it until the read succeeds.** The instance passes to the member, the list or the dictionary only once it has been read and stored. If reading the JSON into it raises, the engine frees it: there is no other reference to it, and with `RaiseExceptions` off (the default) the failing member is only logged and skipped, so keeping it would leak. A factory that returned a shared instance would see it freed while still in use.
+- **Return the declared class or a descendant.** The engine reads the JSON with the class of the instance returned, so a descendant gets its own members read as well.
 
 #### Unwrapped members
 - `[NeonUnwrapped]` flattens a class/record member: its own members are written directly into the parent object instead of being nested under the member's name

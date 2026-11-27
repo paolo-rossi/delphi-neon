@@ -84,6 +84,8 @@ resourcestring
   SNeonErrorTimeInvalidF1 = 'Invalid JSON time value [%s]';
   SNeonErrorDateTimeInvalidF1 = 'Invalid JSON date/time value [%s]';
   SNeonErrorArrExpected = 'Set deserialization: Expected JSON Array';
+  SNeonErrorObjExpected = 'Invalid JSON value. Object expected';
+  SNeonErrorArrayExpected = 'Invalid JSON value. Array expected';
   SNeonErrorDictKeyInvalid = 'Dictionary [Key]: type not supported';
   SNeonErrorVariantNotScalarF1 = 'Variant deserialization: the JSON %s is not a scalar value';
   SNeonErrorVariantArray = 'Variant serialization: variant arrays are not supported';

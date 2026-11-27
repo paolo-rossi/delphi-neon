@@ -106,6 +106,18 @@ type
   /// </summary>
   TCustomFactory = class abstract(TObject)
   public
+    /// <summary>
+    ///   Builds the instance the engine reads AValue (the JSON about to be
+    ///   read) into: for a [NeonFactory] member that is nil, or for every
+    ///   non-null item of a [NeonItemFactory] list, array or dictionary.
+    /// </summary>
+    /// <remarks>
+    ///   Must return a new instance of AType's class or a descendant - never
+    ///   nil, never a cached or shared one. The engine owns it until it has
+    ///   been read and stored in the member or collection, and frees it if the
+    ///   read raises (with RaiseExceptions off the member is only logged and
+    ///   skipped, so it would leak otherwise).
+    /// </remarks>
     function Build(const AType: TRttiType; AValue: TJSONValue): TObject; virtual; abstract;
   end;
   TNeonFactoryRegistry = class(TList<TCustomFactoryClass>);
@@ -163,6 +175,15 @@ type
     ///   the instance being replaced is the serializer's job, nothing else will
     ///   do it. Do not replace the instance AContext.IsOriginalInstance
     ///   recognises: it belongs to the caller and the result is discarded there.
+    /// </remarks>
+    /// <remarks>
+    ///   When the target was nil and the engine built AData for it (AutoCreate,
+    ///   [NeonAutoCreate] or a factory), the engine owns that instance until
+    ///   Deserialize returns, and frees it if Deserialize raises. Do not store
+    ///   AData elsewhere, or free it, and then raise: it would be freed twice.
+    ///   An instance the target already held is never freed this way; an
+    ///   object the serializer created itself is its own to free before
+    ///   raising.
     /// </remarks>
     /// <remarks>
     ///   A class target with no instance (no AutoCreate, no factory, no
